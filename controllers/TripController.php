@@ -98,4 +98,48 @@ class TripController
         http_response_code(201);
         return ['ok' => true, 'id' => $tripId];
     }
+
+    public function handleRequest(): void
+    {
+        $message = null;
+        $error   = null;
+        $page    = $_GET['page'] ?? 'trips';
+        $search  = trim((string)($_GET['q'] ?? ''));
+
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            if (isset($_POST['create_trip'])) {
+                $result = $this->create($_POST, $_FILES);
+                if (!empty($result['ok'])) {
+                    $message = 'Поездка создана (ID: ' . (int)$result['id'] . ')';
+                    $page = 'trips';
+                } else {
+                    $error = $result['error'] ?? 'Ошибка создания поездки';
+                    $page = 'create';
+                }
+            } elseif (isset($_POST['book_trip'])) {
+                $tripId = (int)($_POST['trip_id'] ?? 0);
+                $userId = (int)($_SESSION['user_id'] ?? 0);
+                if ($userId <= 0) {
+                    $error = 'Для бронирования необходимо войти в аккаунт.';
+                } else {
+                    $res = $this->tripModel->bookSeat($tripId, $userId);
+                    if (!empty($res['ok'])) {
+                        $message = 'Место успешно забронировано.';
+                    } else {
+                        $error = $res['error'] ?? 'Не удалось забронировать место.';
+                    }
+                }
+            }
+        }
+
+        $trips = $this->tripModel->getAll();
+        $bookings = [];
+        $userPrefs = [
+            'login' => $_SESSION['login'] ?? 'Гость',
+            'theme' => $_SESSION['theme'] ?? 'light',
+            'lang'  => $_SESSION['lang'] ?? 'ru',
+        ];
+
+        require dirname(__DIR__) . '/views/layout.php';
+    }
 }
