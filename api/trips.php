@@ -1,63 +1,72 @@
 <?php
-header("Content-Type: application/json; charset=UTF-8");
-require_once __DIR__ . '/../models/TripModel.php';
 
-$model = new TripModel();
-$method = $_SERVER['REQUEST_METHOD'];
+header('Content-Type: application/json; charset=UTF-8');
 
-switch ($method) {
-    case 'GET':
-        if (isset($_GET['id'])) {
-            $trip = $model->getById((int)$_GET['id']);
-            if ($trip) {
-                echo json_encode($trip, JSON_UNESCAPED_UNICODE);
-            } else {
-                http_response_code(404);
-                echo json_encode(["message" => "Trip not found"], JSON_UNESCAPED_UNICODE);
-            }
-        } else {
-            echo json_encode($model->getAll($_GET['q'] ?? ''), JSON_UNESCAPED_UNICODE);
-        }
-        break;
+if (session_status() !== PHP_SESSION_ACTIVE) {
+    session_start();
+}
 
-    case 'POST':
-        $data = json_decode(file_get_contents("php://input"), true);
-        if (isset($data['title'], $data['origin'], $data['destination'], $data['travel_date'], $data['seats_total'], $data['price_share'])) {
-            $id = $model->create($data);
-            http_response_code(201);
-            echo json_encode(["message" => "Trip created", "id" => $id], JSON_UNESCAPED_UNICODE);
-        } else {
-            http_response_code(400);
-            echo json_encode(["message" => "Invalid trip data"], JSON_UNESCAPED_UNICODE);
-        }
-        break;
+require_once __DIR__ . '/../db.php';
+require_once __DIR__ . '/../TripModel.php';
 
-    case 'PUT':
-        parse_str($_SERVER['QUERY_STRING'] ?? '', $params);
-        $id = (int)($params['id'] ?? 0);
-        $data = json_decode(file_get_contents("php://input"), true);
-        if ($id > 0 && isset($data['title'], $data['origin'], $data['destination'], $data['travel_date'], $data['price_share'])) {
-            $model->update($id, $data);
-            echo json_encode(["message" => "Trip updated"], JSON_UNESCAPED_UNICODE);
-        } else {
-            http_response_code(400);
-            echo json_encode(["message" => "Invalid ID or data"], JSON_UNESCAPED_UNICODE);
-        }
-        break;
+$tripModel = new TripModel($pdo);
+$method    = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
-    case 'DELETE':
-        parse_str($_SERVER['QUERY_STRING'] ?? '', $params);
-        $id = (int)($params['id'] ?? 0);
-        if ($id > 0) {
-            $model->delete($id);
-            echo json_encode(["message" => "Trip deleted"], JSON_UNESCAPED_UNICODE);
-        } else {
-            http_response_code(400);
-            echo json_encode(["message" => "Missing ID"], JSON_UNESCAPED_UNICODE);
-        }
-        break;
+if ($method === 'PUT') {
+    $currentUserId = $_SESSION['user_id'] ?? null;
+    $currentRole   = $_SESSION['role'] ?? 'guest';
 
-    default:
-        http_response_code(405);
-        echo json_encode(["message" => "Method not allowed"], JSON_UNESCAPED_UNICODE);
+    if ($currentUserId === null) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Требуется авторизация'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $tripId = (int)($_GET['id'] ?? 0);
+    $trip   = $tripModel->findById($tripId);
+
+    if (!$trip) {
+        http_response_code(404);
+        echo json_encode(['error' => 'Поездка не найдена'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    
+    if ((int)$trip['organizer_id'] !== (int)$currentUserId && $currentRole !== 'admin') {
+        http_response_code(403);
+        echo json_encode(['error' => 'Доступ запрещён: редактировать поездку может только её организатор'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $input = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($input)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'Некорректный JSON'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $capacity = (int)($input['capacity'] ?? 0);
+    if ($capacity < 1) {
+        http_response_code(422);
+        echo json_encode(['error' => 'Поле capacity должно быть не меньше 1'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $tripModel->update($tripId, [
+        'title'        => trim((string)($input['title'] ?? $trip['title'])),
+        'origin'       => trim((string)($input['origin'] ?? $trip['origin'])),
+        'destination'  => trim((string)($input['destination'] ?? $trip['destination'])),
+        'departure_at' => trim((string)($input['departure_at'] ?? $trip['departure_at'])),
+        'capacity'     => $capacity,
+    ]);
+
+    
+    $updated = $tripModel->findById($tripId);
+
+    http_response_code(200);
+    echo json_encode([
+        'status' => 'ok',
+        'trip'   => $updated,
+    ], JSON_UNESCAPED_UNICODE);
+    exit;
 }

@@ -1,94 +1,101 @@
 <?php
-require_once __DIR__ . '/../models/TripModel.php';
 
-class TripController {
-    private TripModel $model;
+class TripController
+{
+    private TripModel $tripModel;
 
-    public function __construct() {
-        $this->model = new TripModel();
+    public function __construct(TripModel $tripModel)
+    {
+        $this->tripModel = $tripModel;
     }
 
-    public function handleRequest(): void {
-        $page = $_GET['page'] ?? 'trips';
-        $message = '';
+    
+    private function validateUploadedPdf(array $file): array
+    {
+        if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            return [false, 'Ошибка загрузки файла.'];
+        }
 
-        // Выдача PDF-файла маршрута пользователю
-        if ($page === 'download' && isset($_GET['file'])) {
-            $file = basename($_GET['file']);
-            $path = __DIR__ . '/../uploads/' . $file;
-            if (file_exists($path) && strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'pdf') {
-                header('Content-Type: application/pdf');
-                header('Content-Disposition: inline; filename="' . $file . '"');
-                readfile($path);
-                exit;
+        $tmpPath = (string)($file['tmp_name'] ?? '');
+        if (!is_uploaded_file($tmpPath)) {
+            return [false, 'Файл не прошёл проверку загрузки.'];
+        }
+
+        // 1. Проверка расширения
+        $ext = strtolower(pathinfo((string)($file['name'] ?? ''), PATHINFO_EXTENSION));
+        if ($ext !== 'pdf') {
+            return [false, 'Разрешены только файлы с расширением .pdf.'];
+        }
+
+        // 2. Проверка реального MIME-типа по содержимому
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        $mime = $finfo->file($tmpPath);
+        if ($mime !== 'application/pdf') {
+            return [false, 'Содержимое файла не соответствует формату PDF.'];
+        }
+
+        // 3. Проверка магических байтов заголовка (%PDF-)
+        $fh = fopen($tmpPath, 'rb');
+        if ($fh === false) {
+            return [false, 'Не удалось прочитать содержимое файла.'];
+        }
+        $signature = fread($fh, 5);
+        fclose($fh);
+
+        if ($signature !== '%PDF-') {
+            return [false, 'Файл повреждён или не является корректным PDF-документом.'];
+        }
+
+        // 4. Ограничение размера (например, до 5 МБ)
+        if (($file['size'] ?? 0) > 5 * 1024 * 1024) {
+            return [false, 'Размер PDF-файла не должен превышать 5 МБ.'];
+        }
+
+        return [true, null];
+    }
+
+    
+    public function create(array $post, array $files): array
+    {
+        $currentUserId = $_SESSION['user_id'] ?? null;
+        $currentRole   = $_SESSION['role'] ?? 'guest';
+
+        if ($currentUserId === null || !in_array($currentRole, ['organizer', 'admin'], true)) {
+            http_response_code(403);
+            return ['ok' => false, 'error' => 'Недостаточно прав для публикации поездки.'];
+        }
+
+        $routePdfPath = null;
+        if (isset($files['route_pdf']) && ($files['route_pdf']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+            [$valid, $err] = $this->validateUploadedPdf($files['route_pdf']);
+            if (!$valid) {
+                http_response_code(400);
+                return ['ok' => false, 'error' => $err];
             }
-            http_response_code(404);
-            exit('Файл маршрута не найден');
-        }
 
-        // Сохранение параметров персонализации в БД-сессию
-        if (isset($_POST['save_profile'])) {
-            $_SESSION['login'] = trim($_POST['login']) ?: 'Гость';
-            $_SESSION['theme'] = in_array($_POST['theme'], ['light', 'dark', 'colorblind']) ? $_POST['theme'] : 'light';
-            $_SESSION['lang']  = in_array($_POST['lang'], ['ru', 'en']) ? $_POST['lang'] : 'ru';
-            $message = 'Настройки профиля сохранены в сессии БД.';
-        }
-
-        // Создание новой поездки + загрузка PDF-программы маршрута
-        if (isset($_POST['create_trip'])) {
-            $pdfName = null;
-            if (!empty($_FILES['route_pdf']['name']) && $_FILES['route_pdf']['error'] === UPLOAD_ERR_OK) {
-                $ext = strtolower(pathinfo($_FILES['route_pdf']['name'], PATHINFO_EXTENSION));
-                if ($ext === 'pdf') {
-                    $safeName = time() . '_' . preg_replace('/[^a-zA-Z0-9._-]/', '_', basename($_FILES['route_pdf']['name']));
-                    if (move_uploaded_file($_FILES['route_pdf']['tmp_name'], __DIR__ . '/../uploads/' . $safeName)) {
-                        $pdfName = $safeName;
-                    }
-                } else {
-                    $message = 'Ошибка: план маршрута должен быть в формате PDF.';
-                }
+            $uploadDir = dirname(__DIR__) . '/uploads/';
+            if (!is_dir($uploadDir)) {
+                mkdir($uploadDir, 0775, true);
             }
-
-            if ($message === '') {
-                $this->model->create([
-                    'organizer_id' => 1,
-                    'title'        => trim($_POST['title']),
-                    'origin'       => trim($_POST['origin']),
-                    'destination'  => trim($_POST['destination']),
-                    'travel_date'  => $_POST['travel_date'],
-                    'seats_total'  => (int)$_POST['seats_total'],
-                    'price_share'  => (float)$_POST['price_share'],
-                    'description'  => trim($_POST['description']),
-                    'pdf_file'     => $pdfName
-                ]);
-                header('Location: index.php?page=trips&created=1');
-                exit;
+            $safeName = uniqid('route_', true) . '.pdf';
+            if (!move_uploaded_file($files['route_pdf']['tmp_name'], $uploadDir . $safeName)) {
+                http_response_code(500);
+                return ['ok' => false, 'error' => 'Не удалось сохранить PDF-файл.'];
             }
+            $routePdfPath = 'uploads/' . $safeName;
         }
 
-        // Бронирование места в поездке
-        if (isset($_POST['book_trip'])) {
-            $tripId = (int)$_POST['trip_id'];
-            $passenger = trim($_POST['passenger_name']) ?: ($_SESSION['login'] ?? 'Попутчик');
-            $ok = $this->model->bookSeat($tripId, $passenger, 1);
-            $message = $ok ? 'Место успешно забронировано!' : 'Свободных мест не осталось.';
-        }
+        $tripId = $this->tripModel->create([
+            'organizer_id' => (int)$currentUserId,
+            'title'        => trim((string)($post['title'] ?? '')),
+            'origin'       => trim((string)($post['origin'] ?? '')),
+            'destination'  => trim((string)($post['destination'] ?? '')),
+            'departure_at' => trim((string)($post['departure_at'] ?? '')),
+            'capacity'     => max(1, (int)($post['capacity'] ?? 1)),
+            'route_pdf'    => $routePdfPath,
+        ]);
 
-        if (isset($_GET['created'])) {
-            $message = 'Поездка успешно опубликована!';
-        }
-
-        $search   = trim($_GET['q'] ?? '');
-        $trips    = $this->model->getAll($search);
-        $bookings = $this->model->getBookings();
-
-        $userPrefs = [
-            'login' => $_SESSION['login'] ?? 'Гость',
-            'theme' => $_SESSION['theme'] ?? 'light',
-            'lang'  => $_SESSION['lang'] ?? 'ru'
-        ];
-
-        header("Content-Type: text/html; charset=UTF-8");
-        require __DIR__ . '/../views/layout.php';
+        http_response_code(201);
+        return ['ok' => true, 'id' => $tripId];
     }
 }
